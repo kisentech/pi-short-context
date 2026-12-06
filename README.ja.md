@@ -2,7 +2,7 @@
 
 [English](README.md) | 日本語
 
-低スペックマシン上のローカルLLMによるコーディング性能（品質と処理速度）を向上させるための[Pi](https://pi.dev) (`@earendil-works/pi-coding-agent`) プラグイン。低いコンテキスト上限でコーディングの長タスクを高品質でこなすことを目指している。
+低スペックマシン上のローカルLLMによるコーディング性能（品質と処理速度）を向上させるための[Pi](https://pi.dev) (`@earendil-works/pi-coding-agent`) プラグイン。  低いコンテキスト上限でコーディングの長タスクを高品質でこなすことを目指している。  
 **"You don't need long context"** (arXiv:2611.05306v1) のショートコンテキスト手法をヒントにした。
 
 ## 機能の概要

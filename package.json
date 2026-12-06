@@ -18,6 +18,13 @@
     "url": "https://kisentech.net/"
   },
   "homepage": "https://kisentech.net/",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/kisentech/pi-short-context.git"
+  },
+  "bugs": {
+    "url": "https://github.com/kisentech/pi-short-context/issues"
+  },
   "main": "./index.ts",
   "files": [
     "index.ts",
