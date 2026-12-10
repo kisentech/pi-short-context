@@ -7,23 +7,55 @@
 
 ## 機能の概要
 
-- コンパクションの改善
-  - コンパクション後の情報量維持
-  - コンパクション後のコンテキストサイズ削減
-  - 推論ホストのプロンプトキャッシュ利用による処理速度向上
-- コンテキスト外への履歴等保存と検索
-- ツール出力のサイズ制限
-- ツール呼び出し反復ループの対策
+- **コンパクションの改善（EoCC ハンドオフ）**
+  - 7 セクション形式の検証済みハンドオフによる情報量維持
+  - 適応的テール保持（`--sc-keep auto`）によるコンパクション後のコンテキストサイズ削減
+  - 推論ホストのプロンプト KV キャッシュ再利用による処理速度向上
+- **コンテキスト外への履歴保存と検索**（`recall_history`）
+- **ツール出力のサイズ制限**（`output-guard` による `.pi/context/logs/` への自動退避）
+- **3 段階のツール呼び出し反復ループ対策**（`loop-guard`）
+- **機能ごとの柔軟な無効化**: 主要機能はフラグで個別にオフにできる（`--sc-off` / `--sc-loop-guard-off` / `--sc-no-recall-tool`）ため、モデルや Pi 本体の進化に合わせて不要になったガードだけを外して使い続けられる。
+
+## 仕組み
+
+### KV キャッシュ再利用（`conversation` モード）
+
+デフォルトの `conversation` モードでは、直前ターンでプロバイダに送信したリクエストペイロードをそのまま保持しておく。コンパクション発生時は、そのプレフィックスに新規テールとハンドオフ指示（`tool_choice: "none"`）だけを追加して送信することで、`llama-server` 等の推論ホスト上で温かい KV キャッシュを再利用し、全会話の再プリフィルを避ける。コンテキスト超過・HTTP エラー・`<tool_call>` 誤出力などが起きた場合は、自動的に `serialized` モードへフォールバックする。
+
+### 3 段階ループガード
+
+ローカル LLM が同じツール呼び出し（空白やヒアドキュメント区切り名の揺れを正規化）を繰り返した場合、以下の 3 段階でエスカレーションする：
+
+```text
+同一ツール呼び出しの反復を検知
+  -> Stage 1: Block              （呼び出しを拒否し、別アプローチを促す）
+  -> Stage 2: Forced Reflection  （1 ターン限定で tool_choice="none" + presence_penalty=1.0 を強制）
+  -> Stage 3: Clean Reset        （Dead ends / Remaining plan を記録した keep=none コンパクションで文脈を刷新）
+```
+
+ファイルを変更する操作が成功するとカウンターはリセットされ、無限リカバリを防ぐため連続継続回数にも上限を設けている。
+
+### `.pi/context/` の保存・機密保護・ログローテーション
+
+セッション履歴・ハンドオフ・テレメトリ・長大なツール出力はワークスペース配下の `.pi/context/` に保存される：
+
+- `.pi/context/` 作成時に **`.pi/context/.gitignore`（中身 `*`）を自動生成**し、コマンド出力に含まれる機密情報やローカルログの誤コミットを防ぐ。
+- `.pi/context/` 配下に作成されるファイルは、POSIX 環境で所有者のみ読み書き可能（`0600`）に設定される。
+- `.pi/context/logs/` の退避ログは、**200 ファイル** または **合計 100 MiB** を超えると古いものから自動で削除される。
+
+### 任意の `web_search` ツール
+
+`web_search` は **オプトイン方式** であり、`PI_WEB_SEARCH_URL` または `--sc-web-search-url` を設定した場合にのみ登録される（未設定時はプロンプト・ツール定義のオーバーヘッドゼロ）。検索結果も `bash` 等と同じ `output-guard` の文字数制限・`.pi/context/logs/` 退避パイプラインを通すため、本プラグインに同梱している。
 
 ## 対応環境・ターゲット
 
 | 項目 | 主対象（最適化・フル機能） | その他の環境 |
 |---|---|---|
-| **モデル** | [Qwen3.8-27B-UD-Q6_K_M.gguf](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-UD-Q6_K_M.gguf)を逆量子化、[Qwen3.8-27B-pi-adapted LoRA](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted)をマージ、再量子化したモデル、Thinking OFFで調整を行った | その他のモデルでも動作する |
+| **モデル** | OpenAI 互換 API で動くローカル LLM 全般（主な調整環境: [Qwen3.8-27B-UD-Q6_K_M](https://huggingface.co/unsloth/Qwen3.8-27B-GGUF/blob/main/Qwen3.8-27B-UD-Q6_K_M.gguf) + [Qwen3.8-27B-pi-adapted LoRA](https://huggingface.co/harness-hub/Qwen3.8-27B-pi-adapted) カスタムモデル / Thinking OFF） | その他のモデルでも動作（不要なガードは `--sc-loop-guard-off` / `--sc-off` で無効化可） |
 | **API** | `openai-completions`（`/chat/completions` + SSE） | その他の API（Anthropic / Google / OpenAI Responses 等）では一部機能がサポート外 |
 | **推論ホスト** | `llama-server` (llama.cpp) / `vLLM`でも動くはずだが未確認 | その他の OpenAI 互換ホスト（Ollama / LM Studio / OpenAI / OpenRouter 等）でも基本動作 |
 | **OS** | Linux / macOS | WindowsはNode.js 上で基本動作（PowerShellは未検証） |
-| **ランタイム** | Node.js `>=22.19.0`、Pi (`@earendil-works/pi-coding-agent`) | — |
+| **ランタイム** | Node.js `>=22.19.0`、Pi (`@earendil-works/pi-coding-agent` `^1.7.0`) | — |
 
 ## インストール
 

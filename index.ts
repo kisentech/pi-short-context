@@ -24,7 +24,7 @@ import {
 } from "@earendil-works/pi-coding-agent";
 import { type CapturedRequest, generateHandoff } from "./src/compactor.ts";
 import { DEFAULT_MAX_TOKENS } from "./src/handoff.ts";
-import { archiveBranchEntries, searchHistory, sessionPaths } from "./src/history.ts";
+import { archiveBranchEntries, chmodPrivate, ensureStateRoot, PRIVATE_FILE_MODE, searchHistory, sessionPaths } from "./src/history.ts";
 import { LoopGuard } from "./src/loop-guard.ts";
 import { DEFAULT_OUTPUT_LIMIT, guardToolResult } from "./src/output-guard.ts";
 import { runWebSearch } from "./src/web-search.ts";
@@ -60,8 +60,9 @@ export default function piShortContext(pi: ExtensionAPI) {
 
 	const appendJsonl = (filePath: string, stateRoot: string, record: Record<string, unknown>) => {
 		try {
-			mkdirSync(stateRoot, { recursive: true });
-			appendFileSync(filePath, `${JSON.stringify(record)}\n`);
+			ensureStateRoot(stateRoot);
+			appendFileSync(filePath, `${JSON.stringify(record)}\n`, { mode: PRIVATE_FILE_MODE });
+			chmodPrivate(filePath);
 		} catch {
 			/* telemetry must never break the agent */
 		}
@@ -78,10 +79,12 @@ export default function piShortContext(pi: ExtensionAPI) {
 	const saveRejected = (p: ReturnType<typeof sessionPaths>, cwd: string, ts: string, why: string, text: string): string | undefined => {
 		if (!text?.trim()) return undefined;
 		try {
+			ensureStateRoot(p.stateRoot);
 			mkdirSync(p.handoffsDir, { recursive: true });
 			const name = `rejected-${ts.replace(/[:.]/g, "-")}.md`;
 			const full = join(p.handoffsDir, name);
-			writeFileSync(full, `<!-- rejected: ${why} -->\n${text}\n`);
+			writeFileSync(full, `<!-- rejected: ${why} -->\n${text}\n`, { mode: PRIVATE_FILE_MODE });
+			chmodPrivate(full);
 			return relative(cwd, full);
 		} catch {
 			return undefined;
@@ -222,6 +225,7 @@ export default function piShortContext(pi: ExtensionAPI) {
 			cwd: ctx.cwd,
 			limit,
 			logsDir: p.logsDir,
+			stateRoot: p.stateRoot,
 		});
 	});
 

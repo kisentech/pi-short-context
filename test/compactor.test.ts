@@ -89,6 +89,23 @@ test("streamChat parses SSE content, reasoning, timings, and usage across chunk 
 	}
 });
 
+test("streamChat ignores malformed SSE data lines instead of aborting the stream", async () => {
+	const origFetch = globalThis.fetch;
+	globalThis.fetch = (async () =>
+		makeSseResponse([
+			"data: {not-valid-json\n",
+			'data: {"choices":[{"delta":{"content":"ok"},"finish_reason":"stop"}]}\n',
+			"data: [DONE]\n",
+		])) as typeof fetch;
+	try {
+		const res = await streamChat("http://127.0.0.1:8080/v1/chat/completions", {}, { model: "m" });
+		assert.equal(res.content, "ok");
+		assert.equal(res.finish, "stop");
+	} finally {
+		globalThis.fetch = origFetch;
+	}
+});
+
 test("generateHandoff preserves chat_template_kwargs keys and omits them for strict OpenAI endpoints", async () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-sc-comp-"));
 	const origFetch = globalThis.fetch;
