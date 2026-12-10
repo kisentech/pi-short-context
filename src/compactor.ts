@@ -21,7 +21,7 @@ import {
 	TOOL_CALL_OPEN,
 	validateHandoffOutput,
 } from "./handoff.ts";
-import { readUserArchives, type SessionPaths } from "./history.ts";
+import { chmodPrivate, ensureStateRoot, PRIVATE_FILE_MODE, readUserArchives, type SessionPaths } from "./history.ts";
 import { estimateTokens } from "./tokens.ts";
 
 type Any = any;
@@ -149,7 +149,12 @@ export async function streamChat(
 		if (!line.startsWith("data:")) return;
 		const data = line.slice(5).trim();
 		if (data === "[DONE]" || data === "") return;
-		const j = JSON.parse(data);
+		let j: Any;
+		try {
+			j = JSON.parse(data);
+		} catch {
+			return;
+		}
 		if (j.error) throw new Error(`server error: ${JSON.stringify(j.error).slice(0, 300)}`);
 		const ch = j.choices?.[0];
 		if (ch) {
@@ -411,11 +416,15 @@ export async function generateHandoff(params: RunHandoffParams): Promise<RunHand
 	telemetry.handoffTokens = handoffTokens;
 
 	// Persist: numbered copy (strictly counting NNN.md) + atomic rename of handoff.md
+	ensureStateRoot(p.stateRoot);
 	mkdirSync(p.handoffsDir, { recursive: true });
 	const n = nextHandoffNumber(readdirSync(p.handoffsDir));
-	writeFileSync(join(p.handoffsDir, `${String(n).padStart(3, "0")}.md`), `${text}\n`);
+	const numberedPath = join(p.handoffsDir, `${String(n).padStart(3, "0")}.md`);
+	writeFileSync(numberedPath, `${text}\n`, { mode: PRIVATE_FILE_MODE });
+	chmodPrivate(numberedPath);
 	const tmp = `${p.handoff}.tmp-${process.pid}`;
-	writeFileSync(tmp, `${text}\n`);
+	writeFileSync(tmp, `${text}\n`, { mode: PRIVATE_FILE_MODE });
+	chmodPrivate(tmp);
 	renameSync(tmp, p.handoff);
 
 	// Re-inject the original task verbatim when within cap, otherwise point to task.md
