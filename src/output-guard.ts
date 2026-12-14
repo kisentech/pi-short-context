@@ -10,14 +10,65 @@
  * - `bash` / `web_search` / other tools: saves complete output to `.pi/context/logs/`, returns
  *   head + error-context (on error) + tail, and points the agent to `rg -n` / `read`.
  */
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { isAbsolute, join, relative, resolve } from "node:path";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
+import { chmodPrivate, ensureStateRoot, PRIVATE_FILE_MODE } from "./history.ts";
 import { headChars, lineCount, shellQuote, tailChars } from "./tokens.ts";
 
 type Any = any;
 
 export const DEFAULT_OUTPUT_LIMIT = 8000;
+export const DEFAULT_MAX_LOG_FILES = 200;
+export const DEFAULT_MAX_LOG_BYTES = 100 * 1024 * 1024; // 100 MiB
 const MAX_STAT_BYTES_FOR_LINE_COUNT = 2 * 1024 * 1024; // 2 MiB cap for optional total line count
+
+/**
+ * Prune oldest `.log` files in `logsDir` when file count or total size exceeds caps.
+ * Always retains at least the single newest file so the just-written log is never deleted.
+ */
+export function pruneLogsDir(
+	logsDir: string,
+	maxFiles = DEFAULT_MAX_LOG_FILES,
+	maxBytes = DEFAULT_MAX_LOG_BYTES,
+): number {
+	let removed = 0;
+	try {
+		const entries: Array<{ path: string; name: string; mtimeMs: number; size: number }> = [];
+		for (const name of readdirSync(logsDir)) {
+			if (!name.endsWith(".log")) continue;
+			const fullPath = join(logsDir, name);
+			try {
+				const st = statSync(fullPath);
+				if (st.isFile()) {
+					entries.push({ path: fullPath, name, mtimeMs: st.mtimeMs, size: st.size });
+				}
+			} catch {
+				/* ignore raced deletions */
+			}
+		}
+		// Newest first (tie-break by filename descending since names start with ISO timestamps).
+		entries.sort((a, b) => b.mtimeMs - a.mtimeMs || b.name.localeCompare(a.name));
+		let keptCount = 0;
+		let keptBytes = 0;
+		for (const e of entries) {
+			const mustKeep = keptCount === 0;
+			if (!mustKeep && (keptCount >= maxFiles || keptBytes + e.size > maxBytes)) {
+				try {
+					unlinkSync(e.path);
+					removed++;
+				} catch {
+					/* ignore unlink errors */
+				}
+			} else {
+				keptCount++;
+				keptBytes += e.size;
+			}
+		}
+	} catch {
+		/* pruning must never break tool output handling */
+	}
+	return removed;
+}
 
 const ERROR_RE =
 	/\b(error|errors|fail(?:ed|ure|ures|s)?|exception|traceback|fatal|panic|abort(?:ed)?|assert(?:ion)?(?:error)?|undefined reference|segmentation fault|no such file|not found|denied|refused)\b/i;
@@ -67,6 +118,9 @@ export interface GuardToolResultInput {
 	cwd: string;
 	limit: number;
 	logsDir?: string;
+	stateRoot?: string;
+	maxLogFiles?: number;
+	maxLogBytes?: number;
 }
 
 export function guardToolResult(opts: GuardToolResultInput): { content: Any[] } | undefined {
@@ -140,6 +194,7 @@ export function guardToolResult(opts: GuardToolResultInput): { content: Any[] } 
 	}
 
 	const logsDir = opts.logsDir ?? join(cwd, ".pi", "context", "logs");
+	const stateRoot = opts.stateRoot ?? (basename(logsDir) === "logs" ? dirname(logsDir) : logsDir);
 	const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 	const safeTool = toolName.replace(/[^A-Za-z0-9_-]/g, "").slice(0, 20) || "tool";
 	const safeId = String(opts.toolCallId ?? "id").replace(/[^A-Za-z0-9]/g, "").slice(0, 8) || "0";
@@ -147,18 +202,16 @@ export function guardToolResult(opts: GuardToolResultInput): { content: Any[] } 
 
 	let logRel = "(could not save full output)";
 	try {
+		ensureStateRoot(stateRoot);
 		mkdirSync(logsDir, { recursive: true });
 		const logPath = join(logsDir, name);
 		if (typeof piFull === "string" && existsSync(piFull) && full !== text) {
 			copyFileSync(piFull, logPath);
 		} else {
-			writeFileSync(logPath, full);
+			writeFileSync(logPath, full, { mode: PRIVATE_FILE_MODE });
 		}
-		try {
-			chmodSync(logPath, 0o640);
-		} catch {
-			/* ignore chmod errors on non-POSIX filesystems */
-		}
+		chmodPrivate(logPath);
+		pruneLogsDir(logsDir, opts.maxLogFiles, opts.maxLogBytes);
 		logRel = relative(cwd, logPath);
 	} catch {
 		/* keep going with excerpt */

@@ -205,6 +205,15 @@ test("index.ts handles keep=none, fallback=cancel, and resets pendingAfter on se
 		};
 		assert.ok(res?.compaction);
 		assert.equal(res.compaction.firstKeptEntryId, undefined);
+		assert.ok(existsSync(join(dir, ".pi", "context", ".gitignore")));
+
+		// Verify keep=pi preserves Pi's firstKeptEntryId verbatim
+		const hKeepPi = createFakePi({ "sc-keep": "pi" });
+		const keepPiRes = (await hKeepPi.emit("session_before_compact", compactEvent, ctx)) as {
+			compaction?: { firstKeptEntryId: unknown; summary: string };
+		};
+		assert.ok(keepPiRes?.compaction);
+		assert.equal(keepPiRes.compaction.firstKeptEntryId, "e1");
 
 		// Reset session before any assistant message_end arrives
 		await h.emit("session_start", {}, ctx);

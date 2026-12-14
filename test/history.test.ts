@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
@@ -128,6 +128,27 @@ test("searchHistory aborts catastrophic backtracking regexes within timeout and 
 		// Invalid regex falls back to literal match
 		const lit = searchHistory(p.historyJsonl, { query: "[unclosed" });
 		assert.ok(lit.includes("No history entries matched"));
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("archiveBranchEntries creates .pi/context/.gitignore and restricts archive file permissions", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sc-hist-sec-"));
+	try {
+		const p = sessionPaths(dir, "sess-sec");
+		archiveBranchEntries(p, [
+			{ id: "e1", type: "message", timestamp: "2026-12-10T00:00:00Z", message: { role: "user", content: "Secret token=abc" } },
+		]);
+
+		const giPath = join(p.stateRoot, ".gitignore");
+		assert.ok(existsSync(giPath), ".pi/context/.gitignore should be auto-generated");
+		assert.ok(readFileSync(giPath, "utf8").split("\n").includes("*"));
+
+		if (process.platform !== "win32") {
+			assert.equal(statSync(p.task).mode & 0o777, 0o600);
+			assert.equal(statSync(p.historyJsonl).mode & 0o777, 0o600);
+		}
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}

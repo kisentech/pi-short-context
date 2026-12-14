@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
-import { guardToolResult } from "../src/output-guard.ts";
+import { guardToolResult, pruneLogsDir } from "../src/output-guard.ts";
 
 test("guardToolResult passes short outputs through unchanged", () => {
 	const dir = mkdtempSync(join(tmpdir(), "pi-sc-og-"));
@@ -123,6 +123,57 @@ test("guardToolResult spills bash and web_search outputs to logsDir and preserve
 		});
 		assert.ok(wsRes);
 		assert.ok(wsRes.content[0].text.includes("[web_search output:"));
+
+		// .pi/context/.gitignore is auto-created and log files have 0o600 permissions on POSIX
+		const giPath = join(dir, ".pi", "context", ".gitignore");
+		assert.ok(existsSync(giPath));
+		assert.ok(readFileSync(giPath, "utf8").split("\n").includes("*"));
+		if (process.platform !== "win32") {
+			assert.equal(statSync(saved).mode & 0o777, 0o600);
+		}
+	} finally {
+		rmSync(dir, { recursive: true, force: true });
+	}
+});
+
+test("pruneLogsDir enforces max file count and max total bytes while keeping newest log", () => {
+	const dir = mkdtempSync(join(tmpdir(), "pi-sc-og-prune-"));
+	try {
+		const logsDir = join(dir, ".pi", "context", "logs");
+		const baseTime = Date.now() / 1000 - 100;
+		for (let i = 1; i <= 5; i++) {
+			const res = guardToolResult({
+				toolName: "bash",
+				toolCallId: `c${i}`,
+				content: [{ type: "text", text: `run-${i}\n` + "x".repeat(3000) }],
+				cwd: dir,
+				limit: 2000,
+				logsDir,
+				maxLogFiles: 10,
+				maxLogBytes: 1024 * 1024,
+			});
+			assert.ok(res);
+			const m = /Full output saved at ([^\s]+)/.exec(res.content[0].text);
+			assert.ok(m);
+			const p = join(dir, m[1]);
+			utimesSync(p, baseTime + i, baseTime + i);
+		}
+
+		assert.equal(readdirSync(logsDir).filter((f) => f.endsWith(".log")).length, 5);
+
+		// Enforce maxFiles = 3
+		const removedByCount = pruneLogsDir(logsDir, 3, 1024 * 1024);
+		assert.equal(removedByCount, 2);
+		const afterCount = readdirSync(logsDir).filter((f) => f.endsWith(".log"));
+		assert.equal(afterCount.length, 3);
+		assert.ok(afterCount.some((f) => f.includes("-c5.log")));
+
+		// Enforce tiny maxBytes (smaller than a single file) -> keeps only the 1 newest file
+		const removedByBytes = pruneLogsDir(logsDir, 10, 100);
+		assert.equal(removedByBytes, 2);
+		const afterBytes = readdirSync(logsDir).filter((f) => f.endsWith(".log"));
+		assert.equal(afterBytes.length, 1);
+		assert.ok(afterBytes[0].includes("-c5.log"));
 	} finally {
 		rmSync(dir, { recursive: true, force: true });
 	}
