@@ -8,7 +8,7 @@ Inspired by the short-context techniques from **"You don't need long context"** 
 ## Overview
 
 - **Improved compaction (EoCC handoffs)**
-  - Preserves key information across compactions in a validated 7-section handoff
+  - Preserves key information by structuring the post-compaction context
   - Reduces context size after compaction with adaptive tail retention (`--sc-keep auto`)
   - Improves throughput by reusing the inference host's warm prompt KV cache
 - **Out-of-context history archiving and search** (`recall_history`)
